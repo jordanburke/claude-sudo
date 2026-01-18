@@ -2,21 +2,82 @@
 
 Run [Claude Code](https://docs.anthropic.com/en/docs/claude-code) with temporary sudo privileges while logging all sudo commands for audit purposes.
 
-## What It Does
+---
 
-`claude-sudo` is a wrapper that:
+## :warning: Security Warning
 
-1. Grants temporary passwordless sudo access to Claude Code
-2. Logs every sudo command to `~/.claude-sudo/audit.log`
-3. Automatically revokes sudo access when the session ends
-4. Handles cleanup on normal exit, Ctrl+C, and other termination signals
+**This tool grants FULL ROOT ACCESS to Claude Code for the duration of your session.**
+
+This means Claude can execute ANY command as root without prompting you for a password. While all commands are logged for transparency, Claude will have unrestricted access to:
+
+- Install, modify, or delete any software
+- Read, write, or delete any file on the system
+- Modify system configurations
+- Access all user data
+- Change network settings
+- Manage services and processes
+
+**Only use this tool on machines where you accept these risks.**
+
+---
+
+## Appropriate Use Cases
+
+This tool is designed for:
+
+| Environment | Why It's Appropriate |
+|-------------|---------------------|
+| **Disposable VMs/containers** | Can be destroyed and recreated; no persistent risk |
+| **Fresh development machines** | No sensitive data; easy to reinstall if needed |
+| **CI/CD pipelines** | Ephemeral environments that are torn down after use |
+| **Dedicated test systems** | Isolated from production and personal data |
+| **Local dev with backups** | You have recent backups and accept the risk |
+
+## Do NOT Use On
+
+| Environment | Why It's Risky |
+|-------------|----------------|
+| **Production servers** | Could affect live users and services |
+| **Machines with sensitive data** | Personal files, credentials, financial data at risk |
+| **Shared/multi-user systems** | Could affect other users |
+| **Your only computer** | No fallback if something goes wrong |
+| **Corporate machines** | May violate security policies |
+
+---
+
+## What This Tool Does (Transparency)
+
+Here's exactly what happens when you run `claude-sudo`:
+
+### On Startup
+
+1. **Verifies prerequisites** - Checks that `claude` and `sudo` are available
+2. **Checks for existing sessions** - Prevents nested sessions via lock file
+3. **Prompts for confirmation** - First run requires you to acknowledge the risks
+4. **Creates sudoers rule** - Adds `$USER ALL=(ALL) NOPASSWD: ALL` to `/etc/sudoers.d/$USER-claude-sudo`
+5. **Sets up command logging** - Places a `sudo` wrapper in PATH that logs before executing
+6. **Launches Claude Code** - Starts Claude with your arguments
+
+### During Session
+
+- Every `sudo` command is intercepted by the logging wrapper
+- Commands are logged to `~/.claude-sudo/audit.log` with timestamp, working directory, and full command
+- The real `sudo` is then executed without password prompt
+
+### On Exit (normal, Ctrl+C, or crash)
+
+1. **Removes sudoers rule** - Deletes `/etc/sudoers.d/$USER-claude-sudo`
+2. **Removes lock file** - Cleans up `~/.claude-sudo/session.lock`
+3. **Preserves audit log** - `~/.claude-sudo/audit.log` is kept for your review
+
+---
 
 ## Installation
 
 ### Quick Install
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/USER/claude-sudo/main/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/jordanburke/claude-sudo/main/install.sh | bash
 ```
 
 ### Manual Install
@@ -30,41 +91,23 @@ cd claude-sudo
 ## Usage
 
 ```bash
-# Start an interactive Claude session with sudo
-claude-sudo
-
-# Run with a prompt
-claude-sudo -p "install nginx and configure it for my website"
-
-# Continue a previous session
-claude-sudo --continue
-
-# Show help
-claude-sudo --help
+claude-sudo                          # Start interactive session
+claude-sudo -p "install nginx"       # Run with a prompt
+claude-sudo --continue               # Continue previous session
+claude-sudo --help                   # Show help
 ```
 
 All standard Claude Code arguments are passed through.
 
-## How It Works
+## Reviewing the Audit Log
 
-### Flow
+After each session, review what commands were executed:
 
-1. User runs `claude-sudo [args]`
-2. Script creates a temporary sudoers rule: `$USER ALL=(ALL) NOPASSWD: ALL`
-3. Script sets up a sudo logging wrapper in PATH
-4. Launches `claude [args]`
-5. On exit: removes sudoers rule, preserves audit logs
+```bash
+cat ~/.claude-sudo/audit.log
+```
 
-### Logging
-
-All sudo commands are logged to `~/.claude-sudo/audit.log` with:
-
-- Timestamp (ISO 8601 format)
-- Username
-- Working directory
-- Full command
-
-Example log output:
+Example output:
 
 ```
 === SESSION START ===
@@ -89,17 +132,31 @@ timestamp: 2024-01-15T10:31:00-05:00
 exit_code: 0
 ```
 
-### Safety Features
+## Safety Mechanisms
 
-- **Signal handling**: Cleanup runs on EXIT, SIGINT (Ctrl+C), and SIGTERM
-- **Sudoers validation**: Rules are validated with `visudo -c` before applying
-- **Session locking**: Prevents nested claude-sudo sessions
-- **First-run confirmation**: Requires explicit acknowledgment on first use
+| Mechanism | Purpose |
+|-----------|---------|
+| **First-run confirmation** | Forces acknowledgment before first use |
+| **Session locking** | Prevents nested sessions that could complicate cleanup |
+| **Sudoers validation** | Rules are validated with `visudo -c` before applying |
+| **Signal trapping** | Cleanup runs on EXIT, SIGINT (Ctrl+C), and SIGTERM |
+| **Command logging** | Every sudo command is logged for audit |
+| **Automatic revocation** | Sudo access is removed when session ends |
+
+## File Locations
+
+| File | Purpose |
+|------|---------|
+| `~/.local/bin/claude-sudo` | Main wrapper script |
+| `~/.local/bin/sudo-logger` | Sudo logging wrapper |
+| `~/.claude-sudo/audit.log` | Command audit log (preserved) |
+| `~/.claude-sudo/session.lock` | Prevents nested sessions (temporary) |
+| `/etc/sudoers.d/$USER-claude-sudo` | Sudoers rule (temporary, removed on exit) |
 
 ## Uninstall
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/USER/claude-sudo/main/uninstall.sh | bash
+curl -sSL https://raw.githubusercontent.com/jordanburke/claude-sudo/main/uninstall.sh | bash
 ```
 
 Or manually:
@@ -108,47 +165,12 @@ Or manually:
 rm ~/.local/bin/claude-sudo
 rm ~/.local/bin/sudo-logger
 rm -rf ~/.claude-sudo  # Optional: removes audit logs
-sudo rm -f /etc/sudoers.d/$USER-claude-sudo  # If exists
+sudo rm -f /etc/sudoers.d/$USER-claude-sudo  # If leftover from crash
 ```
-
-## File Locations
-
-| File | Purpose |
-|------|---------|
-| `~/.local/bin/claude-sudo` | Main wrapper script |
-| `~/.local/bin/sudo-logger` | Sudo logging wrapper |
-| `~/.claude-sudo/audit.log` | Command audit log |
-| `~/.claude-sudo/session.lock` | Prevents nested sessions |
-| `/etc/sudoers.d/$USER-claude-sudo` | Temporary sudoers rule (removed on exit) |
-
-## Security Considerations
-
-**This tool grants full root access to Claude Code.** Use only in appropriate environments.
-
-### Recommended Use Cases
-
-- Development and testing environments
-- Disposable VMs or containers
-- Tasks requiring frequent privileged operations
-- Environments where you trust Claude's judgment
-
-### Not Recommended For
-
-- Production servers
-- Systems with sensitive data
-- Multi-user environments
-- Long-running unattended sessions
-
-### Mitigations
-
-- All sudo commands are logged for audit
-- Sudo access is automatically revoked on exit
-- Session locking prevents privilege escalation through nested sessions
-- First-run warning requires explicit acknowledgment
 
 ## Requirements
 
-- Linux (tested on Ubuntu, Debian, Fedora)
+- Linux (tested on Ubuntu, Debian, Fedora, Linux Mint)
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) installed
 - `sudo` with existing access (for initial setup)
 - `bash` 4.0+
