@@ -9,7 +9,7 @@ set -e
 # Configuration
 INSTALL_DIR="${HOME}/.local/bin"
 CONFIG_DIR="${HOME}/.claude-sudo"
-REPO_URL="https://raw.githubusercontent.com/USER/claude-sudo/main"
+REPO_URL="https://raw.githubusercontent.com/jordanburke/claude-sudo/main"
 
 # Colors
 RED='\033[0;31m'

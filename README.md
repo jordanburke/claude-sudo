@@ -22,7 +22,7 @@ curl -sSL https://raw.githubusercontent.com/USER/claude-sudo/main/install.sh | b
 ### Manual Install
 
 ```bash
-git clone https://github.com/USER/claude-sudo.git
+git clone https://github.com/jordanburke/claude-sudo.git
 cd claude-sudo
 ./install.sh
 ```
@@ -159,4 +159,4 @@ MIT License - see [LICENSE](LICENSE)
 
 ## Contributing
 
-Issues and pull requests welcome at https://github.com/USER/claude-sudo
+Issues and pull requests welcome at https://github.com/jordanburke/claude-sudo
