@@ -1,0 +1,274 @@
+#!/bin/bash
+#
+# claude-sudo - Run Claude Code with temporary sudo privileges
+#
+# This script grants temporary passwordless sudo access to the current user,
+# logs all sudo commands for audit purposes, and cleans up on exit.
+
+set -e
+
+# Configuration
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUDOERS_FILE="/etc/sudoers.d/${USER}-claude-sudo"
+LOCK_FILE="${HOME}/.claude-sudo/session.lock"
+AUDIT_LOG="${HOME}/.claude-sudo/audit.log"
+SUDO_LOGGER="${SCRIPT_DIR}/sudo-logger"
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Print colored message
+print_info() {
+    echo -e "${GREEN}[claude-sudo]${NC} $1"
+}
+
+print_warn() {
+    echo -e "${YELLOW}[claude-sudo]${NC} $1"
+}
+
+print_error() {
+    echo -e "${RED}[claude-sudo]${NC} $1"
+}
+
+# Show help
+show_help() {
+    cat << EOF
+Usage: claude-sudo [options] [claude arguments]
+
+Run Claude Code with temporary sudo privileges. All sudo commands are logged
+to ~/.claude-sudo/audit.log for audit purposes.
+
+Options:
+    -h, --help      Show this help message
+    --version       Show version information
+
+Examples:
+    claude-sudo                     Start interactive Claude session
+    claude-sudo -p "install nginx"  Run with a prompt
+    claude-sudo --continue          Continue previous session with sudo
+
+Security:
+    - Grants passwordless sudo for the duration of the Claude session
+    - All sudo commands are logged to ~/.claude-sudo/audit.log
+    - Sudo privileges are automatically revoked on exit
+
+EOF
+    exit 0
+}
+
+# Show version
+show_version() {
+    echo "claude-sudo version 1.0.0"
+    exit 0
+}
+
+# Check prerequisites
+check_prerequisites() {
+    # Check if claude is installed
+    if ! command -v claude &> /dev/null; then
+        print_error "Claude Code is not installed or not in PATH"
+        print_error "Install it from: https://docs.anthropic.com/en/docs/claude-code"
+        exit 1
+    fi
+
+    # Check if we have sudo access (might need password)
+    if ! sudo -v &> /dev/null; then
+        print_error "Cannot obtain sudo privileges"
+        exit 1
+    fi
+
+    # Check if sudo-logger exists
+    if [[ ! -x "$SUDO_LOGGER" ]]; then
+        print_error "sudo-logger not found at: $SUDO_LOGGER"
+        print_error "Please reinstall claude-sudo"
+        exit 1
+    fi
+}
+
+# Check if already running
+check_not_nested() {
+    if [[ -f "$LOCK_FILE" ]]; then
+        local pid
+        pid=$(cat "$LOCK_FILE" 2>/dev/null || echo "")
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            print_error "Another claude-sudo session is already running (PID: $pid)"
+            print_error "Exit that session first or remove $LOCK_FILE if stale"
+            exit 1
+        fi
+        # Stale lock file, remove it
+        rm -f "$LOCK_FILE"
+    fi
+}
+
+# Create lock file
+create_lock() {
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    echo $$ > "$LOCK_FILE"
+}
+
+# Setup sudoers rule
+setup_sudoers() {
+    print_info "Setting up temporary sudo access..."
+
+    local rule="${USER} ALL=(ALL) NOPASSWD: ALL"
+
+    # Create a temporary file with the rule
+    local temp_file
+    temp_file=$(mktemp)
+    echo "$rule" > "$temp_file"
+
+    # Validate syntax with visudo
+    if ! sudo visudo -c -f "$temp_file" &> /dev/null; then
+        rm -f "$temp_file"
+        print_error "Failed to validate sudoers rule"
+        exit 1
+    fi
+
+    # Install the rule
+    sudo cp "$temp_file" "$SUDOERS_FILE"
+    sudo chmod 440 "$SUDOERS_FILE"
+    rm -f "$temp_file"
+
+    print_info "Sudo access granted"
+}
+
+# Remove sudoers rule
+remove_sudoers() {
+    if [[ -f "$SUDOERS_FILE" ]]; then
+        print_info "Removing sudo access..."
+        sudo rm -f "$SUDOERS_FILE"
+        print_info "Sudo access revoked"
+    fi
+}
+
+# Cleanup function
+cleanup() {
+    local exit_code=$?
+
+    # Restore PATH
+    if [[ -n "${ORIGINAL_PATH:-}" ]]; then
+        export PATH="$ORIGINAL_PATH"
+    fi
+
+    # Remove sudoers rule
+    remove_sudoers
+
+    # Remove lock file
+    rm -f "$LOCK_FILE"
+
+    print_info "Cleanup complete"
+
+    exit $exit_code
+}
+
+# Setup signal traps
+setup_traps() {
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
+# First run confirmation
+first_run_check() {
+    local first_run_file="${HOME}/.claude-sudo/.first-run-complete"
+
+    if [[ ! -f "$first_run_file" ]]; then
+        echo ""
+        print_warn "=== FIRST RUN WARNING ==="
+        echo ""
+        echo "claude-sudo will grant passwordless sudo access to Claude Code."
+        echo "This means Claude can run ANY command as root without prompting."
+        echo ""
+        echo "All sudo commands will be logged to: ~/.claude-sudo/audit.log"
+        echo ""
+        echo "Only use this in development/testing environments!"
+        echo ""
+        read -p "Do you understand and want to proceed? [y/N] " -n 1 -r
+        echo ""
+
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Aborted by user"
+            exit 0
+        fi
+
+        mkdir -p "$(dirname "$first_run_file")"
+        touch "$first_run_file"
+        echo ""
+    fi
+}
+
+# Main function
+main() {
+    # Parse our own arguments
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help)
+                show_help
+                ;;
+            --version)
+                show_version
+                ;;
+        esac
+    done
+
+    # Run checks
+    check_prerequisites
+    check_not_nested
+    first_run_check
+
+    # Create lock
+    create_lock
+
+    # Setup cleanup traps
+    setup_traps
+
+    # Setup sudoers
+    setup_sudoers
+
+    # Create wrapper directory and setup PATH
+    local wrapper_dir="${HOME}/.claude-sudo/bin"
+    mkdir -p "$wrapper_dir"
+
+    # Copy sudo-logger as 'sudo' in wrapper directory
+    cp "$SUDO_LOGGER" "${wrapper_dir}/sudo"
+    chmod +x "${wrapper_dir}/sudo"
+
+    # Prepend wrapper directory to PATH
+    ORIGINAL_PATH="$PATH"
+    export PATH="${wrapper_dir}:${PATH}"
+
+    # Log session start
+    mkdir -p "$(dirname "$AUDIT_LOG")"
+    {
+        echo "=== SESSION START ==="
+        echo "timestamp: $(date -Iseconds)"
+        echo "user: ${USER}"
+        echo "claude_args: $*"
+        echo ""
+    } >> "$AUDIT_LOG"
+
+    print_info "Starting Claude Code with sudo privileges..."
+    print_info "All sudo commands will be logged to: $AUDIT_LOG"
+    echo ""
+
+    # Run claude with all passed arguments
+    claude "$@"
+    local claude_exit_code=$?
+
+    # Log session end
+    {
+        echo ""
+        echo "=== SESSION END ==="
+        echo "timestamp: $(date -Iseconds)"
+        echo "exit_code: ${claude_exit_code}"
+        echo ""
+    } >> "$AUDIT_LOG"
+
+    return $claude_exit_code
+}
+
+# Run main with all arguments
+main "$@"

@@ -1,0 +1,33 @@
+#!/bin/bash
+#
+# sudo-logger - A wrapper that logs sudo commands before executing them
+#
+# This script is placed in PATH before the real sudo to capture all sudo
+# invocations for audit purposes.
+
+set -e
+
+# Configuration
+AUDIT_LOG="${HOME}/.claude-sudo/audit.log"
+REAL_SUDO="/usr/bin/sudo"
+
+# Ensure audit directory exists
+mkdir -p "$(dirname "$AUDIT_LOG")"
+
+# Get timestamp in ISO 8601 format
+TIMESTAMP=$(date -Iseconds)
+
+# Get the working directory
+WORKDIR=$(pwd)
+
+# Log the command
+{
+    echo "---"
+    echo "timestamp: ${TIMESTAMP}"
+    echo "user: ${USER}"
+    echo "workdir: ${WORKDIR}"
+    echo "command: sudo $*"
+} >> "$AUDIT_LOG"
+
+# Execute the real sudo with all arguments
+exec "$REAL_SUDO" "$@"
